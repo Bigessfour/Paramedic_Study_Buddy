@@ -16,7 +16,6 @@ import { Label } from '@/components/ui/label'
 import { dataClient } from '@/lib/amplifyData'
 import { listAttempts } from '@/lib/attempts'
 import { listStudyMaterials } from '@/lib/listAll'
-import { listAllCourseChunks } from '@/lib/ragContext'
 import { track } from '@/lib/telemetry'
 import {
   consumeTutorExplainSeed,
@@ -31,7 +30,6 @@ import { runTutorTools } from '@/lib/tutorTools'
 import type { Schema } from '../../amplify/data/resource'
 
 type Material = Schema['Material']['type']
-type CourseChunk = Schema['CourseChunk']['type']
 type TutorThread = Schema['TutorThread']['type']
 
 type ChatMessage = {
@@ -139,7 +137,6 @@ export function TutorPage() {
   const [searchParams] = useSearchParams()
   const { profile, checkIns, preferredName } = useStudentProfile()
   const [materials, setMaterials] = useState<Material[]>([])
-  const [chunks, setChunks] = useState<CourseChunk[]>([])
   const [threads, setThreads] = useState<TutorThread[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -154,13 +151,11 @@ export function TutorPage() {
   const [followUps, setFollowUps] = useState<string[]>([])
   const [lastTools, setLastTools] = useState<string[]>([])
   const materialsRef = useRef<Material[]>([])
-  const chunksRef = useRef<CourseChunk[]>([])
   const explainStarted = useRef(false)
   const profileRef = useRef(profile)
   const checkInsRef = useRef(checkIns)
 
   materialsRef.current = materials
-  chunksRef.current = chunks
   profileRef.current = profile
   checkInsRef.current = checkIns
 
@@ -191,7 +186,6 @@ export function TutorPage() {
     const tools = await runTutorTools({
       message: text,
       materials: materialsRef.current,
-      chunks: chunksRef.current,
       profile: profileRef.current,
       checkIns: checkInsRef.current,
       recentAttempts,
@@ -302,11 +296,6 @@ export function TutorPage() {
         await loadThreads()
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load tutor')
-      }
-      try {
-        setChunks(await listAllCourseChunks())
-      } catch {
-        setChunks([])
       } finally {
         setContextLoading(false)
       }

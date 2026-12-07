@@ -236,7 +236,33 @@ const schema = a.schema({
     .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(xaiStudy)),
 
-  /** Returns a query embedding vector for client-side cosine RAG. */
+  /**
+   * Independent blind audit of objective answer keys (separate call so it
+   * has its own AppSync time budget). Items whose key the auditor does not
+   * reproduce are removed by the client before the student sees them.
+   */
+  verifyPracticeTest: a
+    .mutation()
+    .arguments({
+      context: a.string().required(),
+      questionsJson: a.string().required(),
+    })
+    .returns(a.json())
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(xaiStudy)),
+
+  /** Server-side semantic retrieval over the full (100%) course index in S3. */
+  retrieveCourseContext: a
+    .mutation()
+    .arguments({
+      query: a.string().required(),
+      maxChars: a.integer(),
+    })
+    .returns(a.json())
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(xaiStudy)),
+
+  /** Returns a query embedding vector (Titan v2). */
   embedQuery: a
     .mutation()
     .arguments({

@@ -3,9 +3,15 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { dataClient } from '@/lib/amplifyData'
 import {
   parseAttemptPayload,
+  withCorrectedScore,
   type Attempt,
   type AttemptPayload,
 } from '@/lib/attempts'
+import {
+  correctOptionText,
+  isObjectiveCorrect,
+  isObjectiveType,
+} from '../../shared/grading.ts'
 import {
   attemptToMarkdown,
   copyText,
@@ -27,7 +33,9 @@ import { cn } from 'cn'
 export function AttemptDetailPage() {
   const { attemptId } = useParams<{ attemptId: string }>()
   const navigate = useNavigate()
-  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [attempt, setAttempt] = useState<
+    (Attempt & { originalScorePercent?: number }) | null
+  >(null)
   const [payload, setPayload] = useState<AttemptPayload>({})
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -46,7 +54,7 @@ export function AttemptDetailPage() {
         }
         if (!data) throw new Error('Attempt not found')
         if (!cancelled) {
-          setAttempt(data)
+          setAttempt(withCorrectedScore(data))
           setPayload(parseAttemptPayload(data))
         }
       } catch (err) {
@@ -152,6 +160,21 @@ export function AttemptDetailPage() {
               {attempt.usedSampleContext ? ' · sample context' : ''}
               {payload.mode ? ` · ${payload.mode}` : ''}
             </CardDescription>
+            {attempt.originalScorePercent != null ? (
+              <p className="text-muted-foreground text-xs">
+                Re-scored with the corrected grader (originally saved as{' '}
+                {attempt.originalScorePercent}%).
+              </p>
+            ) : null}
+            {payload.keyAudit ? (
+              <p className="text-muted-foreground text-xs">
+                Answer keys independently verified against course text
+                {payload.keyAudit.removed > 0
+                  ? ` (${payload.keyAudit.removed} unverifiable question(s) removed before the test)`
+                  : ''}
+                .
+              </p>
+            ) : null}
           </CardHeader>
         </Card>
       ) : null}
@@ -187,12 +210,9 @@ export function AttemptDetailPage() {
         {(payload.questions ?? []).map((q, index) => {
           const answer = payload.answers?.[q.id] ?? ''
           const grade = gradeById.get(q.id)
-          const isObjective = q.type === 'multiple_choice' || q.type === 'true_false'
-          const correct =
-            isObjective && q.correctAnswer
-              ? answer.trim().toLowerCase() ===
-                String(q.correctAnswer).trim().toLowerCase()
-              : null
+          const isObjective = isObjectiveType(q.type)
+          const correct = isObjective ? isObjectiveCorrect(answer, q) : null
+          const keyText = isObjective ? correctOptionText(q) : ''
           const writtenMiss =
             !isObjective && grade != null && grade.score < 70
           const missed = correct === false || writtenMiss
@@ -206,7 +226,9 @@ export function AttemptDetailPage() {
                     ? ' · correct'
                     : correct === false
                       ? ' · incorrect'
-                      : writtenMiss
+                      : isObjective
+                        ? ' · answer key unavailable (not scored)'
+                        : writtenMiss
                         ? ' · needs review'
                         : ''}
                 </CardDescription>
@@ -226,15 +248,32 @@ export function AttemptDetailPage() {
                   <span className="text-muted-foreground">Your answer: </span>
                   {answer || '—'}
                 </p>
-                {isObjective && q.correctAnswer ? (
+                {isObjective && keyText ? (
                   <p>
                     <span className="text-muted-foreground">Correct: </span>
-                    {q.correctAnswer}
+                    {keyText}
                   </p>
                 ) : null}
                 {grade ? (
-                  <p>
-                    Written score {grade.score}/100 — {grade.feedback}
+                  <div className="space-y-1">
+                    <p>
+                      Written score {grade.score}/100 — {grade.feedback}
+                    </p>
+                    {grade.pointsMissed?.length ? (
+                      <p className="text-muted-foreground text-xs">
+                        Missed: {grade.pointsMissed.join('; ')}
+                      </p>
+                    ) : null}
+                    {grade.criticalError ? (
+                      <p className="text-destructive text-xs">
+                        Capped at 50: answer contained a clinical error.
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+                {q.evidenceQuote ? (
+                  <p className="text-muted-foreground border-l-2 pl-2 text-xs italic">
+                    Course text: “{q.evidenceQuote}”
                   </p>
                 ) : null}
                 {q.explanation ? (
@@ -249,7 +288,8 @@ export function AttemptDetailPage() {
                       explainMissed({
                         stem: q.stem,
                         userAnswer: answer,
-                        correctAnswer: q.correctAnswer,
+                        correctAnswer: keyText || q.correctAnswer,
+                        rubric: q.rubric,
                         explanation: q.explanation,
                       })
                     }

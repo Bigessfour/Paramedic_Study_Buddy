@@ -16,6 +16,14 @@ const backend = defineBackend({
 const { cfnIdentityPool } = backend.auth.resources.cfnResources
 cfnIdentityPool.allowUnauthenticatedIdentities = false
 
+// Full-course RAG index (scripts/build-rag-index.mjs → rag-index/). Written
+// only with the developer's AWS profile; no Cognito identity can read or
+// write this prefix. The Lambda reads it for server-side retrieval.
+const studyBucket = backend.storage.resources.bucket
+studyBucket.grantRead(backend.xaiStudy.resources.lambda, 'rag-index/*')
+backend.xaiStudy.addEnvironment('RAG_BUCKET', studyBucket.bucketName)
+backend.xaiStudy.addEnvironment('RAG_INDEX_PREFIX', 'rag-index/')
+
 // On-demand Titan embeddings for RAG query vectors (same model as local embed script).
 backend.xaiStudy.resources.lambda.addToRolePolicy(
   new PolicyStatement({

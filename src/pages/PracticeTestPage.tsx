@@ -16,15 +16,17 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { dataClient } from '@/lib/amplifyData'
 import { listStudyMaterials } from '@/lib/listAll'
-import {
-  chaptersFromScope,
-  listAllCourseChunks,
-  selectRagContext,
-} from '@/lib/ragContext'
+import { primaryChapterFromScope, selectRagContext } from '@/lib/ragContext'
 import { clampQuestionCount } from '@/lib/studentProfile'
 import { track } from '@/lib/telemetry'
 import { inferTopicsFromScope } from '@/lib/topics'
 import type { Schema } from '../../amplify/data/resource'
+import {
+  correctOptionText,
+  isObjectiveCorrect,
+  isObjectiveType,
+  scoreAttempt,
+} from '../../shared/grading.ts'
 
 function clampInt(value: number, min: number, max: number, fallback: number) {
   if (!Number.isFinite(value)) return fallback
@@ -32,17 +34,25 @@ function clampInt(value: number, min: number, max: number, fallback: number) {
 }
 
 type Material = Schema['Material']['type']
-type CourseChunk = Schema['CourseChunk']['type']
 
 type Question = {
   id: string
   type: 'multiple_choice' | 'written' | 'true_false'
   stem: string
   options?: string[]
+  /** 0-based answer key (validated server-side). */
+  correctIndex?: number
   correctAnswer?: string
   rubric?: string
+  rubricPoints?: string[]
   explanation?: string
+  /** Verbatim course-text span that supports the key / rubric. */
+  evidenceQuote?: string
 }
+
+type KeyAudit = { verified: number; removed: number; requested?: number }
+
+type AuditResult = { id: string; verified: boolean; reason?: string }
 
 type ScenarioStep = {
   id: string
@@ -62,15 +72,13 @@ type WrittenGrade = {
   id: string
   score: number
   feedback: string
+  pointsMet?: string[]
+  pointsPartial?: string[]
+  pointsMissed?: string[]
+  criticalError?: boolean
 }
 
 type Phase = 'setup' | 'taking' | 'results'
-
-function primaryChapterFromScope(scope: string): string | undefined {
-  const set = chaptersFromScope(scope)
-  if (!set || set.size === 0) return undefined
-  return [...set].sort((a, b) => Number(a) - Number(b))[0]
-}
 
 function questionsForScenario(
   scenario: VerifiedScenario,
@@ -84,42 +92,12 @@ function questionsForScenario(
   }))
 }
 
-function isObjectiveCorrect(given: string, q: Question): boolean {
-  if (!given || !q.correctAnswer) return false
-  const expected = q.correctAnswer.trim()
-  if (given.toLowerCase() === expected.toLowerCase()) return true
-
-  const options = q.options ?? []
-  if (options.length === 0) return false
-
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-  const gN = norm(given)
-  const eN = norm(expected)
-  if (gN === eN) return true
-
-  // Map letter answers on either side
-  const letterToOpt = (s: string) => {
-    const m = s.match(/^[a-d]$/i) || s.match(/\b([a-d])\b/i)
-    if (!m) return null
-    const idx = (m[1] || m[0]).toUpperCase().charCodeAt(0) - 65
-    return idx >= 0 && idx < options.length ? options[idx] : null
-  }
-  const gOpt = letterToOpt(given) ?? options.find(o => norm(o) === gN)
-  const eOpt = letterToOpt(expected) ?? options.find(o => norm(o) === eN)
-  if (gOpt && eOpt && gOpt === eOpt) return true
-  if (gOpt && norm(gOpt) === eN) return true
-  if (eOpt && norm(eOpt) === gN) return true
-
-  return false
-}
-
 type PracticeMode = 'practice' | 'scenario'
 
 export function PracticeTestPage() {
   const [searchParams] = useSearchParams()
   const { profile } = useStudentProfile()
   const [materials, setMaterials] = useState<Material[]>([])
-  const [chunks, setChunks] = useState<CourseChunk[]>([])
   const [scope, setScope] = useState('Chapter 12 airway and ventilation')
   const [questionCount, setQuestionCount] = useState(5)
   const appliedProfileDefaults = useRef(false)
@@ -140,6 +118,8 @@ export function PracticeTestPage() {
     'semantic' | 'enhanced-lexical' | 'sample'
   >('sample')
   const [contextTopics, setContextTopics] = useState<string[]>([])
+  const [retrievalNote, setRetrievalNote] = useState<string | null>(null)
+  const [keyAudit, setKeyAudit] = useState<KeyAudit | null>(null)
   const [writtenGrades, setWrittenGrades] = useState<WrittenGrade[]>([])
   const [mcCorrect, setMcCorrect] = useState(0)
   const [mcTotal, setMcTotal] = useState(0)
@@ -208,13 +188,7 @@ export function PracticeTestPage() {
             : 'Could not load materials',
         )
       }
-      try {
-        setChunks(await listAllCourseChunks())
-      } catch {
-        setChunks([])
-      } finally {
-        setContextLoading(false)
-      }
+      setContextLoading(false)
     })()
   }, [])
 
@@ -252,6 +226,7 @@ export function PracticeTestPage() {
       id: q.id,
       stem: q.stem,
       rubric: q.rubric ?? '',
+      rubricPoints: q.rubricPoints,
       answer: answers[q.id] ?? '',
     }))
     const { data, errors } = await dataClient.mutations.gradeWrittenAnswers({
@@ -270,15 +245,25 @@ export function PracticeTestPage() {
       const id = String(g.id ?? '').trim()
       if (!id) continue
       const scoreNum = Number(g.score)
+      if (!Number.isFinite(scoreNum)) continue
       byId.set(id, {
         id,
-        score: Number.isFinite(scoreNum)
-          ? Math.min(100, Math.max(0, Math.round(scoreNum)))
-          : 0,
+        score: Math.min(100, Math.max(0, Math.round(scoreNum))),
         feedback: String(g.feedback ?? ''),
+        pointsMet: Array.isArray(g.pointsMet) ? g.pointsMet : undefined,
+        pointsPartial: Array.isArray(g.pointsPartial) ? g.pointsPartial : undefined,
+        pointsMissed: Array.isArray(g.pointsMissed) ? g.pointsMissed : undefined,
+        criticalError: g.criticalError === true,
       })
     }
-    return [...byId.values()]
+    // Never score a missing grade as 0: fail so the student can resubmit.
+    const missing = written.filter((q) => !byId.has(q.id))
+    if (missing.length > 0) {
+      throw new Error(
+        `Grading did not return a score for ${missing.length} written answer(s). Your answers are kept — submit again.`,
+      )
+    }
+    return written.map((q) => byId.get(q.id)!)
   }
 
   async function finishAttempt(opts: {
@@ -318,6 +303,9 @@ export function PracticeTestPage() {
       chapter: opts.chapter,
       vignettes: opts.vignettes,
       verificationNotes: opts.verificationNotes,
+      gradingVersion: 2,
+      keyAudit: keyAudit ?? undefined,
+      retrievalNote: retrievalNote ?? undefined,
     })
 
     const { errors: saveErrors } = await dataClient.models.Attempt.create({
@@ -350,7 +338,13 @@ export function PracticeTestPage() {
     setBusy(true)
     autoSubmitRef.current = false
     try {
-      const selected = await selectRagContext(materials, scope, chunks)
+      setKeyAudit(null)
+      const selected = await selectRagContext(materials, scope)
+      setRetrievalNote(
+        selected.retrieval === 'semantic'
+          ? null
+          : `Keyword fallback: ${selected.fallbackReason ?? 'semantic search unavailable'}`,
+      )
       setUsedSample(selected.usedSample)
       setContextUsed(selected.context)
       setRetrievalMode(selected.retrieval)
@@ -500,11 +494,54 @@ export function PracticeTestPage() {
           ? (JSON.parse(data) as { questions?: Question[] })
           : ((data ?? {}) as { questions?: Question[] })
 
-      const nextQuestions = Array.isArray(payload.questions)
+      const generated = Array.isArray(payload.questions)
         ? payload.questions
         : []
-      if (nextQuestions.length === 0) {
+      if (generated.length === 0) {
         throw new Error('No questions were generated. Try a broader scope.')
+      }
+
+      // Independent blind audit of every objective answer key. Items the
+      // auditor cannot reproduce from the course text are removed.
+      const objectiveForAudit = generated.filter((q) => isObjectiveType(q.type))
+      let nextQuestions = generated
+      if (objectiveForAudit.length > 0) {
+        setError('Verifying answer keys against the course text…')
+        const audit = await dataClient.mutations.verifyPracticeTest({
+          context: selected.context,
+          questionsJson: JSON.stringify(
+            objectiveForAudit.map((q) => ({
+              id: q.id,
+              type: q.type,
+              stem: q.stem,
+              options: q.options,
+              correctIndex: q.correctIndex,
+            })),
+          ),
+        })
+        if (audit.errors?.length) {
+          throw new Error(
+            `Answer-key verification failed: ${audit.errors.map((e) => e.message).join('; ')}. Try again.`,
+          )
+        }
+        const auditPayload =
+          typeof audit.data === 'string'
+            ? (JSON.parse(audit.data) as { results?: AuditResult[] })
+            : ((audit.data ?? {}) as { results?: AuditResult[] })
+        const verifiedIds = new Set(
+          (auditPayload.results ?? []).filter((r) => r.verified).map((r) => r.id),
+        )
+        nextQuestions = generated.filter(
+          (q) => !isObjectiveType(q.type) || verifiedIds.has(q.id),
+        )
+        const removed = generated.length - nextQuestions.length
+        setKeyAudit({ verified: verifiedIds.size, removed, requested: safeCount })
+        setError(null)
+        if (nextQuestions.length < Math.min(3, safeCount)) {
+          throw new Error(
+            `Only ${nextQuestions.length} question(s) passed independent answer-key verification. Try again or narrow the scope to a chapter.`,
+          )
+        }
       }
 
       setVignette('')
@@ -571,29 +608,13 @@ export function PracticeTestPage() {
 
     setBusy(true)
     try {
-      const objective = questionsToScore.filter(
-        (q) => q.type === 'multiple_choice' || q.type === 'true_false',
-      )
-      let correct = 0
-      for (const q of objective) {
-        const given = (answers[q.id] ?? '').trim()
-        if (isObjectiveCorrect(given, q)) correct += 1
-      }
-
       const written = questionsToScore.filter((q) => q.type === 'written')
       const grades = await gradeWritten(written, contextUsed)
-      const gradeById = new Map(grades.map((g) => [g.id, g.score]))
-      const writtenScores = written.map((q) => gradeById.get(q.id) ?? 0)
-      const writtenAvg =
-        written.length > 0
-          ? writtenScores.reduce((sum, s) => sum + s, 0) / written.length
-          : null
-
-      const totalN = objective.length + written.length
-      const overall =
-        totalN > 0
-          ? (correct * 100 + writtenScores.reduce((s, n) => s + n, 0)) / totalN
-          : 0
+      const score = scoreAttempt(questionsToScore, answers, grades)
+      const correct = score.objectiveCorrect
+      const objectiveCount = score.objectiveTotal
+      const writtenAvg = score.writtenAvg
+      const overall = score.overall
 
       const mode: 'practice' | 'exam' | 'scenario' =
         practiceMode === 'scenario'
@@ -618,7 +639,7 @@ export function PracticeTestPage() {
         questions: questionsToScore,
         grades,
         correct,
-        objectiveCount: objective.length,
+        objectiveCount,
         overall,
         writtenAvg,
         writtenCount: written.length,
@@ -689,14 +710,11 @@ export function PracticeTestPage() {
         </Alert>
       ) : (
         <Alert>
-          <AlertTitle>
-            {readyCount} material(s) ready
-            {chunks.length > 0 ? ` · ${chunks.length} RAG chunks` : ''}
-          </AlertTitle>
+          <AlertTitle>{readyCount} material(s) ready</AlertTitle>
           <AlertDescription>
-            {chunks.length > 0
-              ? 'Semantic retrieval will be preferred; keyword matching is the fallback.'
-              : 'Relevant extracted text will be selected from your uploads for this scope.'}
+            Questions are drawn from a semantic search of the full course
+            textbook and lectures; every answer key is checked against the
+            course text before you see it.
           </AlertDescription>
         </Alert>
       )}
@@ -929,6 +947,22 @@ export function PracticeTestPage() {
                   : 'Using your materials'}
               </Badge>
             )}
+            {keyAudit ? (
+              <Badge
+                variant="secondary"
+                title="Every answer key was matched to course text and independently re-answered from it. Questions that failed were removed."
+              >
+                Answer keys verified
+                {keyAudit.requested && questions.length < keyAudit.requested
+                  ? ` · ${questions.length} of ${keyAudit.requested} questions passed`
+                  : ''}
+              </Badge>
+            ) : null}
+            {retrievalNote ? (
+              <Badge variant="outline" title={retrievalNote}>
+                Keyword fallback
+              </Badge>
+            ) : null}
             {examMode ? <Badge>Exam mode</Badge> : null}
             {practiceMode === 'scenario' ? (
               <Badge variant="outline">Scenario</Badge>
@@ -1135,11 +1169,10 @@ export function PracticeTestPage() {
           {questions.map((q) => {
             const grade = writtenGrades.find((g) => g.id === q.id)
             const given = (answers[q.id] ?? '').trim()
-            const expected = (q.correctAnswer ?? '').trim()
-            const isObjective =
-              q.type === 'multiple_choice' || q.type === 'true_false'
+            const expected = correctOptionText(q)
+            const isObjective = isObjectiveType(q.type)
             const objectiveOk =
-              isObjective && isObjectiveCorrect(given, q)
+              isObjective && isObjectiveCorrect(given, q) === true
             return (
               <Card key={q.id}>
                 <CardHeader>
@@ -1159,12 +1192,39 @@ export function PracticeTestPage() {
                 </CardHeader>
                 <CardContent className="text-sm">
                   {grade ? (
-                    <p>
-                      Written score {grade.score}/100 — {grade.feedback}
-                    </p>
+                    <div className="space-y-1">
+                      <p>
+                        Written score {grade.score}/100 — {grade.feedback}
+                      </p>
+                      {grade.pointsMet?.length ? (
+                        <p className="text-muted-foreground text-xs">
+                          Met: {grade.pointsMet.join('; ')}
+                        </p>
+                      ) : null}
+                      {grade.pointsPartial?.length ? (
+                        <p className="text-muted-foreground text-xs">
+                          Partial: {grade.pointsPartial.join('; ')}
+                        </p>
+                      ) : null}
+                      {grade.pointsMissed?.length ? (
+                        <p className="text-muted-foreground text-xs">
+                          Missed: {grade.pointsMissed.join('; ')}
+                        </p>
+                      ) : null}
+                      {grade.criticalError ? (
+                        <p className="text-destructive text-xs">
+                          Capped at 50: answer contained a clinical error.
+                        </p>
+                      ) : null}
+                    </div>
                   ) : null}
                   {q.explanation ? (
                     <p className="text-muted-foreground mt-2">{q.explanation}</p>
+                  ) : null}
+                  {q.evidenceQuote ? (
+                    <p className="text-muted-foreground mt-2 border-l-2 pl-2 text-xs italic">
+                      Course text: “{q.evidenceQuote}”
+                    </p>
                   ) : null}
                 </CardContent>
               </Card>

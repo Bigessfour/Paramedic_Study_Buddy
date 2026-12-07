@@ -81,7 +81,6 @@ function withTaggedSources(rag: RagSelection): {
 export async function runTutorTools(opts: {
   message: string
   materials: Material[]
-  chunks: CourseChunk[]
   profile: StudentProfile | null
   checkIns: StudyCheckIn[]
   recentAttempts: Attempt[]
@@ -92,11 +91,7 @@ export async function runTutorTools(opts: {
 
   // Tool: search_course_materials
   toolsUsed.push('search_course_materials')
-  const rag = await selectRagContext(
-    opts.materials,
-    opts.message,
-    opts.chunks,
-  )
+  const rag = await selectRagContext(opts.materials, opts.message)
   const tagged = withTaggedSources(rag)
   for (const s of tagged.sources) sources.push(s)
   const maxSrc = sources.reduce((max, s) => {

@@ -5,7 +5,8 @@ export const xaiStudy = defineFunction({
   entry: './handler.ts',
   // Verified vignette packs: generate + verify (+ retries) per scenario.
   timeoutSeconds: 180,
-  memoryMB: 512,
+  // Holds the full-course RAG index (~17k chunks × 1024 dims) in memory.
+  memoryMB: 1536,
   environment: {
     XAI_API_KEY: secret('XAI_API_KEY'),
     XAI_MODEL: 'grok-3-mini',
