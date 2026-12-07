@@ -12,8 +12,11 @@
  *   INGEST_EMAIL=... INGEST_PASSWORD=... node scripts/upload-course-context.mjs
  *   node scripts/upload-course-context.mjs --dry-run
  *   node scripts/upload-course-context.mjs --chapters-only
- *   node scripts/upload-course-context.mjs --skip-embeddings
- *   node scripts/upload-course-context.mjs --embeddings-only
+ *   node scripts/upload-course-context.mjs --sync-class-chunks   # legacy DynamoDB ClassChunk copy (opt-in)
+ *   node scripts/upload-course-context.mjs --embeddings-only --sync-class-chunks
+ *
+ * Retrieval no longer reads ClassChunk: the full-course vector index is
+ * published separately with `AWS_PROFILE=steve npm run rag:upload`.
  *   node scripts/upload-course-context.mjs --index-files
  *   node scripts/upload-course-context.mjs --personal   # legacy private path (not shared)
  *   node scripts/upload-course-context.mjs --schedule-only
@@ -41,7 +44,7 @@ function parseArgs(argv) {
     dryRun: argv.includes('--dry-run'),
     chaptersOnly: argv.includes('--chapters-only'),
     indexFiles: argv.includes('--index-files'),
-    skipEmbeddings: argv.includes('--skip-embeddings'),
+    syncClassChunks: argv.includes('--sync-class-chunks'),
     embeddingsOnly: argv.includes('--embeddings-only'),
     scheduleOnly: argv.includes('--schedule-only'),
     personal: argv.includes('--personal'),
@@ -377,10 +380,12 @@ async function main() {
     }
   }
 
-  if (!args.skipEmbeddings) {
+  if (args.syncClassChunks) {
     await syncCourseChunks(client, outputs, session, identityId, args)
   } else {
-    console.log('Skipping embeddings (--skip-embeddings)')
+    console.log(
+      'Skipping legacy ClassChunk sync (retrieval uses the S3 rag-index; publish it with `npm run rag:upload`).',
+    )
   }
 
   const sched = await upsertScheduleMaterial(client, root, args)

@@ -27,10 +27,10 @@ The course pack is RAG-ready when all of the following are true:
 ## Checklist
 
 - [x] Local ingest QC green (manifest + chapters 1–53 + 58 extras) — 354 ok, 0 needsOcr
-- [x] Embeddings written under `course-context/embeddings/` (gitignored) — **5754** chunks
+- [x] Embeddings written under `course-context/embeddings/` (gitignored) — **100% coverage** of every by-chapter file (previously capped at 40,000 chars/chapter ≈ 22% of the textbook); verified by `npm run verify:embedding`
 - [x] Cycle 17 schedule parsed → `course-context/schedule/cycle-17.json` + Dashboard **Study now** card
-- [x] Upload pushes text + `ClassChunk` rows for the class library
-- [x] Practice uses semantic retrieval when chunks exist; keyword fallback otherwise (`src/lib/ragContext.ts`); chapter `"0"` extras always eligible
+- [x] Upload pushes text for the class library; vector index published to S3 `rag-index/` via `npm run rag:upload` (ClassChunk sync is now opt-in legacy)
+- [x] Practice / Tutor retrieve server-side (`retrieveCourseContext`, `amplify/functions/xai-study/retrieval.ts`); keyword fallback otherwise (`src/lib/ragContext.ts`); chapter `"0"` extras eligible but capped at 25% of context
 - [x] README + `.env.example` document commands and embedding env
 
 **Embedding provider:** Bedrock Titan Embed Text v2 (`amazon.titan-embed-text-v2:0`, us-east-2).
@@ -59,7 +59,9 @@ npm run ingest:course:ocr
 node scripts/ingest-course-pack.mjs --rebuild-only
 
 npm run parse:schedule          # OCR schedule → course-context/schedule/cycle-17.json
-AWS_PROFILE=steve npm run embed:course -- --chapters 0
+AWS_PROFILE=steve npm run embed:course     # full pack; exits non-zero below 100% coverage
+npm run verify:embedding
+AWS_PROFILE=steve npm run rag:upload       # build + publish S3 rag-index (Lambda reads it)
 # INGEST_EMAIL / INGEST_PASSWORD in .env.local
 npm run upload:course           # includes schedule ClassMaterial upsert
 # schedule only: npm run upload:course -- --schedule-only

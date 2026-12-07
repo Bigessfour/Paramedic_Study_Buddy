@@ -13,9 +13,12 @@
  *   EMBEDDING_PROVIDER=bedrock
  *   EMBEDDING_MODEL=amazon.titan-embed-text-v2:0
  *   AWS_REGION / BEDROCK_REGION (default us-east-2)
- *   EMBED_CHUNK_SIZE=800 EMBED_CHUNK_OVERLAP=120 EMBED_MAX_CHAPTER_CHARS=40000
- *   (Chapter 1 uses up to 200000 when it contains the table-gap supplement.)
- *   EMBED_MAX_EXTRAS_CHARS=600000  (chapter-00-* course extras without chapter #)
+ *   EMBED_CHUNK_SIZE=800 EMBED_CHUNK_OVERLAP=120
+ *   EMBED_MAX_CHAPTER_CHARS  (default: unlimited — the whole file is embedded)
+ *
+ * Every run ends with a coverage check: each by-chapter file must be 100%
+ * covered by fresh, embedded chunks or the script exits non-zero
+ * (pass --allow-partial to bypass when deliberately embedding a subset).
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
@@ -24,6 +27,11 @@ import {
   BedrockRuntimeClient,
   InvokeModelCommand,
 } from '@aws-sdk/client-bedrock-runtime'
+import {
+  computeCoverage,
+  normalizeText,
+  printCoverage,
+} from './lib/coverage.mjs'
 
 const ROOT = process.cwd()
 const OUT_DIR = path.join(ROOT, 'course-context')
@@ -38,15 +46,10 @@ const REGION =
   process.env.BEDROCK_REGION || process.env.AWS_REGION || 'us-east-2'
 const CHUNK_SIZE = Number(process.env.EMBED_CHUNK_SIZE || 800)
 const OVERLAP = Number(process.env.EMBED_CHUNK_OVERLAP || 120)
-const MAX_CHAPTER_CHARS = Number(
-  process.env.EMBED_MAX_CHAPTER_CHARS || 40_000,
-)
-const MAX_CHAPTER_CHARS_SUPPLEMENTED = Number(
-  process.env.EMBED_MAX_CHAPTER_CHARS_SUPPLEMENTED || 200_000,
-)
-const MAX_EXTRAS_CHARS = Number(
-  process.env.EMBED_MAX_EXTRAS_CHARS || 600_000,
-)
+/** Optional debugging cap. Default: no truncation (100% of every file). */
+const MAX_CHAPTER_CHARS = process.env.EMBED_MAX_CHAPTER_CHARS
+  ? Number(process.env.EMBED_MAX_CHAPTER_CHARS)
+  : Infinity
 const DIMENSIONS = 1024
 const CONCURRENCY = Number(process.env.EMBED_CONCURRENCY || 4)
 
@@ -64,18 +67,11 @@ function parseArgs(argv) {
       : null
   return {
     force: argv.includes('--force'),
+    allowPartial: argv.includes('--allow-partial'),
     dryRun: argv.includes('--dry-run'),
     limit: limitIdx >= 0 ? Number(argv[limitIdx + 1]) : Infinity,
     chapters,
   }
-}
-
-function stripHeader(body) {
-  return body.replace(/^---[\s\S]*?---\n*/, '')
-}
-
-function normalizeText(body) {
-  return stripHeader(body).replace(/\s+/g, ' ').trim()
 }
 
 function contentHash(text) {
@@ -188,10 +184,14 @@ async function main() {
   /** @type {Array<{chunkKey:string, chapter:string, source:string, tier:string, text:string, charStart:number, charEnd:number, contentHash:string, needsEmbed:boolean, embedding?:number[]}>} */
   const planned = []
 
-  // When re-embedding a subset, keep other chapters' existing rows.
+  // When re-embedding a subset, keep other chapters' existing rows
+  // (only for files that still exist).
+  const allFiles = new Set(
+    (await fs.readdir(BY_CHAPTER)).filter((n) => n.endsWith('.md')),
+  )
   if (args.chapters?.size) {
     for (const row of existing.values()) {
-      if (!args.chapters.has(String(row.chapter))) {
+      if (!args.chapters.has(String(row.chapter)) && allFiles.has(row.source)) {
         planned.push({
           ...row,
           needsEmbed: false,
@@ -209,15 +209,10 @@ async function main() {
         body,
       )
     const extras = isExtrasBundle(name)
-    const cap = extras
-      ? MAX_EXTRAS_CHARS
-      : hasSupplement
-        ? MAX_CHAPTER_CHARS_SUPPLEMENTED
-        : MAX_CHAPTER_CHARS
-    const full = normalized.slice(0, cap)
-    if (extras && normalized.length > cap) {
+    const full = normalized.slice(0, MAX_CHAPTER_CHARS)
+    if (normalized.length > full.length) {
       console.warn(
-        `  warn ${name}: truncated ${normalized.length} → ${cap} chars (raise EMBED_MAX_EXTRAS_CHARS)`,
+        `  warn ${name}: truncated ${normalized.length} → ${full.length} chars (EMBED_MAX_CHAPTER_CHARS is set)`,
       )
     }
     const chapter = chapterLabel(name)
@@ -288,7 +283,9 @@ async function main() {
         dimensions: DIMENSIONS,
         chunkSize: CHUNK_SIZE,
         overlap: OVERLAP,
-        maxChapterChars: MAX_CHAPTER_CHARS,
+        maxChapterChars: Number.isFinite(MAX_CHAPTER_CHARS)
+          ? MAX_CHAPTER_CHARS
+          : null,
         chapterCount: files.length,
         chunkCount: planned.length,
         generatedAt: new Date().toISOString(),
@@ -299,6 +296,24 @@ async function main() {
     'utf8',
   )
   console.log(`Wrote ${planned.length} chunks → ${OUT_FILE}`)
+
+  const coverage = await computeCoverage(BY_CHAPTER, planned)
+  printCoverage(coverage)
+  const meta = JSON.parse(await fs.readFile(META_FILE, 'utf8'))
+  meta.coverage = {
+    files: coverage.files,
+    chars: coverage.chars,
+    coveredChars: coverage.coveredChars,
+    percent: Number(coverage.percent.toFixed(4)),
+    complete: coverage.complete,
+  }
+  await fs.writeFile(META_FILE, JSON.stringify(meta, null, 2) + '\n', 'utf8')
+  if (!coverage.complete && !args.allowPartial) {
+    console.error(
+      'Embedding coverage is below 100%. Re-run without --chapters/--limit (or pass --allow-partial).',
+    )
+    process.exit(2)
+  }
 }
 
 main().catch((err) => {

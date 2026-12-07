@@ -13,10 +13,16 @@ import {
 import { Label } from '@/components/ui/label'
 import { dataClient } from '@/lib/amplifyData'
 import {
+  listAttempts,
   normalizeAttemptQuestions,
   parseAttemptPayload,
 } from '@/lib/attempts'
-import { listAllAttempts, listStudyMaterials } from '@/lib/listAll'
+import { listStudyMaterials } from '@/lib/listAll'
+import {
+  correctOptionText,
+  isObjectiveCorrect,
+  isObjectiveType,
+} from '../../shared/grading.ts'
 import { selectMaterialContext } from '@/lib/materialContext'
 import { applySm2, initialSm2, type Sm2Rating } from '@/lib/sm2'
 import { track } from '@/lib/telemetry'
@@ -56,13 +62,10 @@ function wrongAnswerContext(attempt: Attempt): string | null {
   const misses: string[] = []
   for (const q of questions) {
     const answer = (payload.answers?.[q.id] ?? '').trim()
-    const isObjective = q.type === 'multiple_choice' || q.type === 'true_false'
-    if (isObjective && q.correctAnswer) {
-      const ok =
-        answer.toLowerCase() === String(q.correctAnswer).trim().toLowerCase()
-      if (!ok) {
+    if (isObjectiveType(q.type)) {
+      if (isObjectiveCorrect(answer, q) === false) {
         misses.push(
-          `Q: ${q.stem}\nStudent: ${answer || '(blank)'}\nCorrect: ${q.correctAnswer}\nExplain: ${q.explanation ?? ''}`,
+          `Q: ${q.stem}\nStudent: ${answer || '(blank)'}\nCorrect: ${correctOptionText(q)}\nExplain: ${q.explanation ?? ''}`,
         )
       }
       continue
@@ -109,7 +112,7 @@ export function FlashcardsPage() {
     const [c, m, a] = await Promise.all([
       listFlashcards(),
       listStudyMaterials(),
-      listAllAttempts(),
+      listAttempts(0),
     ])
     setCards(c)
     setMaterials(m)

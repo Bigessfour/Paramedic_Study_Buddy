@@ -1,4 +1,9 @@
 import type { Attempt, AttemptPayload } from '@/lib/attempts'
+import {
+  correctOptionText,
+  isObjectiveCorrect,
+  isObjectiveType,
+} from '../../shared/grading.ts'
 
 export function attemptToMarkdown(
   attempt: Attempt,
@@ -55,12 +60,9 @@ export function attemptToMarkdown(
   for (const [index, q] of (payload.questions ?? []).entries()) {
     const answer = payload.answers?.[q.id] ?? ''
     const grade = gradeById.get(q.id)
-    const isObjective = q.type === 'multiple_choice' || q.type === 'true_false'
-    const correct =
-      isObjective && q.correctAnswer
-        ? answer.trim().toLowerCase() ===
-          String(q.correctAnswer).trim().toLowerCase()
-        : null
+    const isObjective = isObjectiveType(q.type)
+    const correct = isObjective ? isObjectiveCorrect(answer, q) : null
+    const keyText = isObjective ? correctOptionText(q) : ''
 
     lines.push(`## Q${index + 1}. ${q.stem}`)
     lines.push('')
@@ -71,14 +73,20 @@ export function attemptToMarkdown(
     }
     lines.push('')
     lines.push(`**Your answer:** ${answer || '—'}`)
-    if (isObjective && q.correctAnswer) {
-      lines.push(`**Correct:** ${q.correctAnswer}`)
+    if (isObjective) {
+      if (keyText) lines.push(`**Correct:** ${keyText}`)
       lines.push(
-        `**Result:** ${correct === true ? 'correct' : correct === false ? 'incorrect' : '—'}`,
+        `**Result:** ${correct === true ? 'correct' : correct === false ? 'incorrect' : 'not scored (answer key unavailable)'}`,
       )
     }
     if (grade) {
       lines.push(`**Written score:** ${grade.score}/100 — ${grade.feedback}`)
+      if (grade.pointsMissed?.length) {
+        lines.push(`**Missed points:** ${grade.pointsMissed.join('; ')}`)
+      }
+    }
+    if (q.evidenceQuote) {
+      lines.push(`**Course text:** “${q.evidenceQuote}”`)
     }
     if (q.explanation) {
       lines.push('')

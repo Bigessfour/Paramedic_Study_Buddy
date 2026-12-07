@@ -121,20 +121,28 @@ Status checklist: [`RAG_STATUS.md`](./RAG_STATUS.md). Live verification log: [`V
 npm run ingest:course:ocr    # PDF/DOCX/PPTX → course-context/ (Vision OCR on Mac)
 # chapter-less files → chapter-00-*.md; rebuild only: node scripts/ingest-course-pack.mjs --rebuild-only
 npm run parse:schedule       # Cycle 17 calendar → course-context/schedule/cycle-17.json
-AWS_PROFILE=steve npm run embed:course   # Bedrock Titan → embeddings/chunks.jsonl
+AWS_PROFILE=steve npm run embed:course   # Bedrock Titan → embeddings/chunks.jsonl (100% of every file; fails if not)
+npm run verify:embedding                 # per-file coverage report; exit 0 only at 100%
+AWS_PROFILE=steve npm run rag:upload     # verify → build rag-index → s3://<bucket>/rag-index/ (manifest last)
 # set INGEST_EMAIL / INGEST_PASSWORD in .env.local (uploader Cognito user)
-npm run upload:course        # Shared class library: ClassMaterial + ClassChunk + schedule JSON
-# text-only re-run: npm run upload:course -- --skip-embeddings
-# embeddings only:  npm run upload:course -- --embeddings-only
+npm run upload:course        # Shared class library: ClassMaterial text + schedule JSON
 # schedule only:    npm run upload:course -- --schedule-only
+# legacy DynamoDB ClassChunk copy (not used by retrieval): --sync-class-chunks
 # legacy private-only (not shared): npm run upload:course -- --personal
 ```
 
 Drop new academy PDFs into `Paramedic Book/` (gitignored), OCR-ingest, then embed/upload. The Dashboard **Study now** card reads `schedule/cycle-17.json` and deep-links Practice / Scenario / Review for today’s (or next) session.
 
-**Class library:** By default `upload:course` publishes to `ClassMaterial` / `ClassChunk` under `class-library/{identityId}/…`. Any signed-in classmate can **read** that library for Practice/Tutor/Flashcards. Personal PDF uploads on Materials stay owner-private. Attempts, tutor threads, and flashcard decks remain per-user.
+**Class library:** By default `upload:course` publishes to `ClassMaterial` under `class-library/{identityId}/…`. Any signed-in classmate can **read** that library for Practice/Tutor/Flashcards. Personal PDF uploads on Materials stay owner-private. Attempts, tutor threads, and flashcard decks remain per-user.
 
-Embeddings use **Amazon Bedrock Titan Embed Text v2** (`amazon.titan-embed-text-v2:0`, 1024-d) for both batch embed and query-time `embedQuery`. Practice/Tutor prefer hybrid semantic+keyword retrieval when class or personal chunks exist; keyword fallback otherwise. Table-gap supplements (e.g. EMS Systems Act 15 components for Chapter 1) live under `scripts/course-supplements/` and are merged at ingest when extracts only cite Table 1-1.
+Embeddings use **Amazon Bedrock Titan Embed Text v2** (`amazon.titan-embed-text-v2:0`, 1024-d) for both batch embed and query-time embedding. **Every character of every course file is embedded** (no per-chapter cap); `embed:course`, `verify:embedding` and `rag:index` all refuse to pass below 100% coverage or with stale chunks. Retrieval runs **server-side** (`retrieveCourseContext` in the xai-study Lambda) against the S3 `rag-index/` (Float32 vectors + chunk text, cached in the warm Lambda). Named chapters form the primary pool; chapter-less course extras are capped at 25% of the context. Keyword matching over loaded materials is the fallback if the index is unavailable (shown as a "Keyword fallback" badge).
+
+### Grading (how quiz attempts are scored)
+
+- **Answer keys are indices.** Generated MC/TF questions carry `correctIndex`; the server rejects any key that does not match exactly one option (no fuzzy/letter-in-sentence matching), any MC without 4 unique options, and any TF key that is not clearly True/False.
+- **Every key is grounded.** Each question must include an `evidenceQuote` that appears verbatim in the retrieved course text, or it is discarded. Then `verifyPracticeTest` has Grok answer each objective question *blind* (no key); questions whose key it does not reproduce are removed before the student sees the test (fail-closed).
+- **Objective scoring** is deterministic and shared (`shared/grading.ts`) by Practice results, History detail, export, flashcards and analytics. Older attempts are re-scored on read with the same grader.
+- **Written answers** are graded per rubric key point (met / partial / missed) at temperature 0; the score is computed in code: (met + ½ partial) / points × 100, capped at 50 for a clinically unsafe answer. Student text is escaped and treated as data (prompt-injection resistant). Blank answers score 0 without a model call; a missing grade is never silently 0 — the submit fails and the student can resubmit. Table-gap supplements (e.g. EMS Systems Act 15 components for Chapter 1) live under `scripts/course-supplements/` and are merged at ingest when extracts only cite Table 1-1.
 
 ### Clinical scenarios (verified packs)
 
