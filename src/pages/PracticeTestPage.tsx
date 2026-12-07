@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Loader2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { useStudentProfile } from '@/auth/StudentProfileProvider'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -110,6 +111,8 @@ export function PracticeTestPage() {
   const [busy, setBusy] = useState(false)
   const [contextLoading, setContextLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** Progress text for long steps (neutral, not an error). */
+  const [status, setStatus] = useState<string | null>(null)
   const [questions, setQuestions] = useState<Question[]>([])
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [usedSample, setUsedSample] = useState(false)
@@ -339,6 +342,7 @@ export function PracticeTestPage() {
     autoSubmitRef.current = false
     try {
       setKeyAudit(null)
+      setStatus('Searching the course textbook…')
       const selected = await selectRagContext(materials, scope)
       setRetrievalNote(
         selected.retrieval === 'semantic'
@@ -363,10 +367,10 @@ export function PracticeTestPage() {
         // One vignette per AppSync call to stay under the ~30s resolver limit.
         const pack: VerifiedScenario[] = []
         for (let i = 0; i < safePack; i += 1) {
-          setError(
+          setStatus(
             safePack > 1
               ? `Generating verified vignette ${i + 1} of ${safePack}…`
-              : null,
+              : 'Generating a verified clinical scenario…',
           )
           const { data, errors } =
             await dataClient.mutations.generateClinicalScenario({
@@ -434,7 +438,6 @@ export function PracticeTestPage() {
           }
           pack.push(...normalized)
         }
-        setError(null)
 
         if (pack.length === 0) {
           throw new Error(
@@ -478,6 +481,7 @@ export function PracticeTestPage() {
         setMcPercent(safeMc)
       }
 
+      setStatus('Writing questions from the course text…')
       const { data, errors } = await dataClient.mutations.generatePracticeTest({
         scope: scope.trim(),
         questionCount: safeCount,
@@ -506,7 +510,7 @@ export function PracticeTestPage() {
       const objectiveForAudit = generated.filter((q) => isObjectiveType(q.type))
       let nextQuestions = generated
       if (objectiveForAudit.length > 0) {
-        setError('Verifying answer keys against the course text…')
+        setStatus('Verifying answer keys against the course text…')
         const audit = await dataClient.mutations.verifyPracticeTest({
           context: selected.context,
           questionsJson: JSON.stringify(
@@ -536,7 +540,6 @@ export function PracticeTestPage() {
         )
         const removed = generated.length - nextQuestions.length
         setKeyAudit({ verified: verifiedIds.size, removed, requested: safeCount })
-        setError(null)
         if (nextQuestions.length < Math.min(3, safeCount)) {
           throw new Error(
             `Only ${nextQuestions.length} question(s) passed independent answer-key verification. Try again or narrow the scope to a chapter.`,
@@ -567,6 +570,7 @@ export function PracticeTestPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Generation failed')
     } finally {
+      setStatus(null)
       setBusy(false)
     }
   }
@@ -609,6 +613,11 @@ export function PracticeTestPage() {
     setBusy(true)
     try {
       const written = questionsToScore.filter((q) => q.type === 'written')
+      setStatus(
+        written.length > 0
+          ? 'Grading your written answers against the course text…'
+          : 'Scoring your answers…',
+      )
       const grades = await gradeWritten(written, contextUsed)
       const score = scoreAttempt(questionsToScore, answers, grades)
       const correct = score.objectiveCorrect
@@ -664,6 +673,7 @@ export function PracticeTestPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Submit failed')
     } finally {
+      setStatus(null)
       setBusy(false)
     }
   }
@@ -723,6 +733,16 @@ export function PracticeTestPage() {
         <Alert variant="destructive">
           <AlertTitle>Error</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : status ? (
+        <Alert role="status" aria-live="polite">
+          <AlertTitle className="flex items-center gap-2">
+            <Loader2 className="size-4 animate-spin" aria-hidden />
+            {status}
+          </AlertTitle>
+          <AlertDescription>
+            This can take up to about 30 seconds.
+          </AlertDescription>
         </Alert>
       ) : null}
 
