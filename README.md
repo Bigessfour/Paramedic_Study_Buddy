@@ -8,6 +8,10 @@ Multi-tenant practice-test app for paramedic coursework. Students upload course 
 
 Phased build plan: see [`PHASED_WORKFLOW.md`](./PHASED_WORKFLOW.md).
 
+> **Status: decommissioned from AWS (2026-12-21).** The student is no longer using the app, so all cloud resources were removed from personal account `570912405222` (`us-east-2`): the Amplify sandbox (Cognito, AppSync, DynamoDB, `xai-study` Lambda, materials bucket), the SPA bucket + CloudFront distribution, and the `XAI_API_KEY` sandbox secret. The code is kept here for possible future use. Nothing is running or billing.
+>
+> **To redeploy later:** (1) `export AWS_PROFILE=steve-copilot AWS_REGION=us-east-2` and confirm `aws sts get-caller-identity` shows `570912405222`; (2) set a fresh `XAI_API_KEY` sandbox secret (see *Local development*) — the old key was deleted; (3) `npm run sandbox:once` to recreate auth/data/storage/Lambda (new IDs; `amplify_outputs.json` is regenerated); (4) re-run the course pack steps below — `course-context/` is gitignored and lives only on the original developer machine, so it must be restored or rebuilt from the academy PDFs, then `embed:course`, `rag:upload`, `upload:course`; (5) `npm run deploy:web` to recreate the SPA bucket + CloudFront. Users and any saved attempts were not exported and cannot be recovered.
+
 > Study aid only — not a substitute for official course materials, protocols, or certification exams.
 
 ---
