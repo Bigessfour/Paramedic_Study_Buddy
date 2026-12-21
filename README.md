@@ -42,6 +42,8 @@ Ship when: Dashboard “Practice my weak topics”; Practice exam mode + timer; 
 
 Full checklist: **Phase 7** and **Definition of Done — v1.2** in [`PHASED_WORKFLOW.md`](./PHASED_WORKFLOW.md). Routes: `/practice`, `/tutor`, `/flashcards`, `/progress`, `/review`.
 
+Not started: figure and clip study (show a course photo, EKG page, or stethoscopy clip; grade the written answer from that slide’s text only). Spec and 2026-11-27 inventory: [Future: Figure and clip study items](./PHASED_WORKFLOW.md#future-figure-and-clip-study-items).
+
 ### Production readiness
 
 See [`PROD_READY.md`](./PROD_READY.md). Smoke log: [`SMOKE_TEST.md`](./SMOKE_TEST.md).

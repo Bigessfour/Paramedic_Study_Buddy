@@ -154,3 +154,4 @@ Verified locally: 351/351 ok, 0 needsOcr, 53 chapter bundles (see `course-contex
 - Replacing UI upload (keep for ad-hoc files)
 - Perfect layout/tables reconstruction (plain text is enough for xAI grounding)
 - Committing JBL/AAOS binaries to GitHub
+- Keeping slide images, EKG page renders, or embedded clips for study. Text extract drops `ppt/media/`. The later feature that would pair those files with slide text for grading is [Future: Figure and clip study items](./PHASED_WORKFLOW.md#future-figure-and-clip-study-items).

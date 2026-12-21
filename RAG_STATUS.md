@@ -45,6 +45,10 @@ The course pack is RAG-ready when all of the following are true:
 - When Chapter 1 extract only points at Table 1-1 without the list, ingest prepends [`scripts/course-supplements/ems-systems-act-1973-15-components.md`](./scripts/course-supplements/ems-systems-act-1973-15-components.md).
 - Retrieval is hybrid (semantic + keyword + chapter windows); tutor Lambda may attach a gated allowlisted/curated supplement if context is still thin.
 
+### What the vector store does not contain
+
+Chunks are text only (`ClassChunk.embeddingJson`, Titan text). They do not contain slide images, EKG page renders, or the stethoscopy MP4s embedded in the PowerPoint pack. Cosine search cannot retrieve those files. Inventory, the slide-relationship join, and the grading rule (show the media, grade only against that slide’s own words) are in [Future: Figure and clip study items](./PHASED_WORKFLOW.md#future-figure-and-clip-study-items).
+
 ---
 
 ## Commands (local)

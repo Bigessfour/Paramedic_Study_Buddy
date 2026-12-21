@@ -1,7 +1,7 @@
 # Paramedic Study Buddy — Phased Cursor Workflow & Definition of Done
 
-**Repo:** https://github.com/Bigessfour/Paramedic_Study_Buddy  
-**Stack:** React (Vite) + TypeScript + shadcn/ui + Tailwind + selective Syncfusion (Community License) + AWS Amplify (Cognito multi-tenant) + S3 + xAI API  
+**Repo:** https://github.com/Bigessfour/Paramedic_Study_Buddy
+**Stack:** React (Vite) + TypeScript + shadcn/ui + Tailwind + selective Syncfusion (Community License) + AWS Amplify (Cognito multi-tenant) + S3 + xAI API
 **Goal:** Ship a usable multi-tenant practice-test tool for Mallorie and her classmates. Stop when the Definition of Done is met.
 
 ---
@@ -173,7 +173,7 @@ Once this is done, stop. Do not add new features.
 
 ### Out of scope for v1.1
 
-Full CAT simulator, leaderboards, image-based ECG questions, class-wide shared materials, Anki export, and other polish beyond the bullets above.
+Full CAT simulator, leaderboards, image-based ECG questions, class-wide shared materials, Anki export, and other polish beyond the bullets above. Image and clip study items are specified in [Future: Figure and clip study items](#future-figure-and-clip-study-items). Do not start that work from this phase.
 
 ### Cursor Prompt 6
 ```
@@ -241,7 +241,7 @@ Final commit: `feat: error/usage logging, feature requests, and production readi
 
 ### Out of scope for v1.2
 
-Class-wide sharing, leaderboards, Anki export, image/ECG questions, full CAT simulator, OpenSearch/Pinecone, new AI providers.
+Class-wide sharing, leaderboards, Anki export, image/ECG questions, full CAT simulator, OpenSearch/Pinecone, new AI providers. The image/ECG item, including slide photos and stethoscopy clips, is specified in [Future: Figure and clip study items](#future-figure-and-clip-study-items). Do not start that work from this phase.
 
 ### Cursor Prompt 7
 ```
@@ -289,3 +289,72 @@ The course pack is RAG-ready when all of the following are true:
 7. Existing v1 flows (auth, materials UI, practice tests, history) still work.
 
 Commit the Definition of Done before heavy embedding work. When it is met, stop (do not expand into unrelated features in the same pass).
+
+---
+
+## Future: Figure and clip study items
+
+**Status:** Not started. Deferred from Phase 6 and Phase 7 (image-based ECG / image questions). Do not implement until this phase is explicitly requested.
+
+**Student experience:** Show a course photo, diagram, EKG page, or short clip. Ask what it represents. Grade the written answer with the existing `gradeWrittenAnswers` path, using only the course words attached to that asset.
+
+Research date: 2026-11-27, against the local `Paramedic Book/` pack and `course-context/` (both gitignored).
+
+### What the pack contains
+
+Standalone files are documents only: 173 PDF, 125 PPTX, 56 DOCX, 1 TSV (354 files). No loose image or video files.
+
+Pictures and clips sit inside the decks. All 125 PPTX files have embedded media: about 1,776 JPEG, 550 JPG, 296 PNG, 13 TIFF, 1 SVG, 1 GIF, and 27 MP4. The only video is `089 - Intro to Stethoscopy.pptx` (27 MP4 files, about 9.1 MB, plus 50 images). Thirteen slides in that deck embed an MP4.
+
+Slide join, from the PPTX itself (not from embeddings):
+
+| Item                                              | Count |
+| ------------------------------------------------- | ----- |
+| Slides                                            | 8,189 |
+| Slides with an embedded image or clip             | 1,907 |
+| Of those, slides with under 80 characters of text | 315   |
+| Slides that embed an MP4                          | 13    |
+| Text-only slides                                  | 6,282 |
+
+Example join: `018 - Slides - Chapter 1.pptx` slide 4 → `ppt/slides/_rels/slide4.xml.rels` → `ppt/media/image4.jpeg` plus that slide’s notes. Ingest today (`extractPptx` in `scripts/ingest-course-pack.mjs`) keeps `a:t` text only and drops the media relationship.
+
+Visual PDFs already OCR’d to text (`pdfkit+vision-ocr` in `course-context/manifest.jsonl`), with the page image discarded: Basic EKG 1–4 (`012`–`016`) and `402 - Ventilator Waveforms.pdf`, among 20 OCR’d PDFs. QC at ingest time: 354 ok, `needsOcr` 0. That means the text layer was dense enough after OCR. It does not mean the pictures were saved.
+
+### Why a vector scan does not find them
+
+`ClassChunk` / `course-context/embeddings/chunks.jsonl` is 5,754 text chunks (Titan Embed Text v2, 1,024 dimensions). Each row is chapter, source, tier, text, and `embeddingJson`. There is no image, clip, or media key.
+
+The chunks are also a weak index of slides:
+
+- `source` is a chapter bundle such as `chapter-01.md`, not the PowerPoint path. `scripts/embed-course-context.mjs` chunks `course-context/by-chapter/`.
+- Whitespace is collapsed and chapter bundles are cut near `EMBED_MAX_CHAPTER_CHARS` (40,000). Later slides often never get embedded.
+- On 2026-11-27, 127 chunks still contained a “Slide N” marker. 322 chunks matched visual words (photo, figure, ECG, copyright). Those are prose mentions.
+- Cosine search returns paragraphs that talk about pictures. It cannot return `ppt/media/image4.jpeg`. Titan text embeddings cannot embed pixels. Putting photos in this vector store means a new multimodal index, and that path grades from the model’s eyes rather than from the course.
+
+`gradeWrittenAnswers` in `amplify/functions/xai-study/handler.ts` sends text to `grok-3-mini` chat completions. It has no image part.
+
+### Grading rule
+
+The picture or clip is the prompt. The answer key is the words already on that slide or PDF page: title, bullets, speaker notes, and the OCR text of that same page.
+
+- Pass only that short text as `context` into `gradeWrittenAnswers`. A wider chapter window can leak the answer or add facts from another source.
+- Do not send the image or the clip to the model. A vision description is general paramedic knowledge when the slide never names the finding.
+- If the slide text does not name the finding, do not grade the item. Say the course extract does not identify the figure. The 315 thin media slides are in this bucket until a human caption exists. Table 1-1 was the same failure: the lecture pointed at a figure whose cells were not in the extract (`scripts/course-supplements/ems-systems-act-1973-15-components.md`).
+- Drop repeated layout art (the same image file on many slides, no finding stated).
+- EKG and waveform items: render the PDF page for the student; rubric is the OCR text of that page (rhythm name, rate, regularity, P waves) when the handout states them.
+- Stethoscopy items: play the MP4, hide the slide label, grade against that label. The model does not listen to the clip.
+- After the grade, show the slide’s own words.
+- Keep binaries in the class library (`class-library/{identityId}/…`), keyed by source file and slide. Do not commit `Paramedic Book/` or extracted media.
+
+Semantic search is useful only after that catalog exists. Embed the caption, then retrieve the figure card the way practice tests retrieve a paragraph.
+
+### When this phase starts
+
+1. Local script over the 125 PPTX files: slide text + notes + `ppt/slides/_rels/slideN.xml.rels` media targets. No Bedrock calls, no re-embed. Write a catalog (source, slide, media path, char count, rubric text, keep or reject).
+2. Review the catalog before any UI. Spot-check kept cards whose rubric actually names the figure, and rejected thin slides and logos. This is the `/code-review` checkpoint.
+3. Render kept EKG and waveform PDF pages. Pair each page image with that page’s existing OCR text.
+4. Upload kept media to the class library. Store the rubric beside the object.
+5. Study screen: show media, hide rubric, reuse `gradeWrittenAnswers`. Empty and unsupported states when the rubric does not name the finding.
+6. Optional later: embed captions into the existing text chunk flow so a scope like “sinus rhythms” can pull figure cards. Still text embeddings of the caption, not of the image.
+
+Effort for steps 1–2 is a local inventory plus review, not a new platform. Steps 3–5 are a feature on the order of the practice-test written-answer flow. A multimodal vector index is a different project and is out of scope for this feature.
